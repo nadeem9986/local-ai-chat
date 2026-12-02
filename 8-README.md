@@ -1,0 +1,88 @@
+# Local AI Chat
+
+A free, local AI assistant for Ubuntu. Two ways to use it:
+
+1. **Voice assistant (floating window).** Press **F5**, speak, and it opens Chrome and controls the page: "open youtube", "search for lofi music", "scroll down", "click subscribe", "click the second video", "go back".
+2. **Chat web page** (green Material UI). Type or use the mic. Questions that need current facts search the web, read the top pages, and answer with numbered sources.
+
+Everything is free and runs on your machine: Ollama (LLM), faster-whisper (speech to text, offline), ddgs (web search, no key).
+
+## How it works
+
+```
+F5 -> mic -> faster-whisper (offline) -> text
+text -> command? (scroll / click / open / search / tabs)  -> Chrome via DevTools Protocol
+     -> otherwise a question -> (web search + read pages if needed) -> Ollama model -> answer in the window
+```
+
+Chrome is controlled through the Chrome DevTools Protocol, not by faking mouse clicks on the screen. That is why scroll and click work the same on Wayland and X11. The assistant starts its own Chrome window with a separate profile folder (`~/local-ai-chat-browser`), so you log in to sites once inside that window.
+
+## Install (Ubuntu)
+
+```bash
+sudo apt update && sudo apt install -y python3-venv python3-tk libportaudio2 curl git
+
+# local LLM (uses the GTX 1650 automatically if the NVIDIA driver is installed)
+curl -fsSL https://ollama.com/install.sh | sh
+ollama pull qwen2.5:3b
+
+git clone https://github.com/nadeem9986/local-ai-chat.git
+cd local-ai-chat
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Google Chrome must be installed (Chromium also works).
+
+## Run
+
+```bash
+./run.sh            # voice assistant, floating window
+./run.sh terminal   # voice assistant in the terminal (Enter toggles listening)
+./run.sh web        # chat web page on http://127.0.0.1:5000
+```
+
+The first voice command downloads the speech model (about 150 MB, once).
+
+### F5 from anywhere
+
+The floating window reacts to F5 when it is focused. To make F5 work from any window (including Chrome), run once:
+
+```bash
+./install_hotkey.sh F5
+```
+
+This adds a GNOME keyboard shortcut. It works on Wayland, which blocks normal apps from reading global keys. If the assistant is closed, F5 starts it. **Side effect:** F5 will stop refreshing pages in other apps. Use another key if that bothers you: `./install_hotkey.sh F9`.
+
+Press F5 once: it keeps listening (the mic button turns red). Say a command, wait for it to finish, say the next one. Say "stop listening" or press F5 again to stop.
+
+## Voice commands
+
+| Say | Does |
+|---|---|
+| open youtube / open github.com | opens the site in the controlled Chrome |
+| search lofi music on youtube | site search |
+| search for rust | uses the page's own search box |
+| scroll down / scroll up / scroll down a lot | scrolls |
+| scroll to the bottom / scroll to top | jumps |
+| click subscribe / click the sign in button | clicks the visible button or link with the closest matching text |
+| click the second video / click third result | clicks the Nth link on screen |
+| type hello world, press enter | types into the focused field |
+| go back / refresh / new tab / close tab / next tab / zoom in | browser controls |
+| anything else | treated as a question to the model |
+
+## Settings (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CHAT_MODEL` | `qwen2.5:3b` | Ollama model. `llama3.2:3b` or `qwen2.5:7b` (slower, mostly CPU) also work |
+| `WHISPER_MODEL` | `base.en` | `tiny.en` is faster, `small.en` is more accurate |
+| `LAC_PROFILE` | `~/local-ai-chat-browser` | Chrome profile folder |
+
+## Known limits
+
+- Clicking finds buttons and links by their visible text or label. Icon-only buttons with no label cannot be clicked by name. Elements inside iframes and some custom widgets are not seen.
+- Control only works in the Chrome window the assistant started, not in other browser windows.
+- A 3B model is weaker than ChatGPT. Web search is what keeps its answers accurate.
+- The floating window asks for "always on top". If GNOME ignores it, right-click the window title bar and choose "Always on Top".
+- Speech recognition is tuned for English.
