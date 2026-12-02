@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local AI Chat</title>
+<style>
+:root{--g:#2e7d32;--g2:#1b5e20;--gl:#e8f5e9;--gm:#a5d6a7;--bg:#f4f8f4;--tx:#1c2b1d;--mut:#5f7361}
+*{box-sizing:border-box}body{margin:0;font-family:Roboto,system-ui,Segoe UI,sans-serif;background:var(--bg);color:var(--tx);height:100vh;display:flex;flex-direction:column}
+header{background:var(--g);color:#fff;padding:12px 20px;display:flex;align-items:center;gap:16px;box-shadow:0 2px 6px #0003}
+header h1{font-size:20px;margin:0;font-weight:500;flex:1}header small{display:block;font-size:12px;opacity:.85;font-weight:400}
+select{border:0;border-radius:8px;padding:6px 8px;font-size:13px;background:#fff;color:var(--tx)}
+label{font-size:12px;display:flex;flex-direction:column;gap:2px;opacity:.95}
+#chat{flex:1;overflow:auto;padding:20px;max-width:860px;width:100%;margin:0 auto}
+.msg{margin:10px 0;display:flex}.msg.user{justify-content:flex-end}
+.bub{max-width:82%;padding:10px 14px;border-radius:16px;line-height:1.5;white-space:pre-wrap;word-wrap:break-word;box-shadow:0 1px 2px #0002}
+.user .bub{background:var(--g);color:#fff;border-bottom-right-radius:4px}.bot .bub{background:#fff;border-bottom-left-radius:4px}
+.status{font-size:12px;color:var(--mut);margin:4px 0 0 4px;font-style:italic}
+.card{background:var(--gl);border:1px solid var(--gm);border-radius:12px;padding:8px 12px;margin:6px 0;font-size:13px}
+.card b{color:var(--g2)}.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{background:#fff;border:1px solid var(--gm);border-radius:16px;padding:3px 10px;font-size:12px;text-decoration:none;color:var(--g2);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip:hover{background:var(--gm)}
+.hint{text-align:center;color:var(--mut);font-size:14px;margin-top:40px}
+.hint .ex{display:inline-block;margin:4px;padding:6px 12px;background:#fff;border:1px solid var(--gm);border-radius:18px;cursor:pointer;color:var(--g2)}
+.hint .ex:hover{background:var(--gl)}
+form{display:flex;gap:8px;padding:12px 20px 18px;max-width:860px;width:100%;margin:0 auto}
+input[type=text]{flex:1;border:2px solid var(--gm);border-radius:24px;padding:12px 18px;font-size:15px;outline:none;background:#fff}
+input[type=text]:focus{border-color:var(--g)}
+button{border:0;border-radius:50%;width:46px;height:46px;background:var(--g);color:#fff;font-size:20px;cursor:pointer;box-shadow:0 2px 4px #0003}
+button:hover{background:var(--g2)}button.rec{background:#c62828;animation:p 1s infinite}
+@keyframes p{50%{box-shadow:0 0 0 8px #c6282844}}
+#warn{background:#fff3e0;color:#8a4b00;text-align:center;font-size:13px;padding:6px;display:none}
+</style></head><body>
+<header><h1>Local AI Chat<small>Runs on your computer. Searches the web only when needed.</small></h1>
+<label>Model<select id="model"></select></label>
+<label>Web search<select id="search"><option value="auto">Auto</option><option value="on">Always</option><option value="off">Off</option></select></label></header>
+<div id="warn"></div>
+<div id="chat"><div class="hint" id="hint">Ask anything, press the mic to talk, or try:<br>
+<span class="ex">What is the latest stable Python version?</span><span class="ex">open youtube</span><span class="ex">search lofi music on youtube</span><span class="ex">Explain embeddings in simple words</span></div></div>
+<form id="f"><button type="button" id="mic" title="Speak (runs offline)">🎤</button><input type="text" id="q" placeholder="Type a message, or say it with the mic..." autocomplete="off"><button title="Send">➤</button></form>
+<script>
+const chat=document.getElementById('chat'),q=document.getElementById('q'),modelSel=document.getElementById('model'),searchSel=document.getElementById('search');
+let history=[],busy=false;
+function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function add(role,html){document.getElementById('hint')?.remove();const m=document.createElement('div');m.className='msg '+role;m.innerHTML='<div class="bub">'+html+'</div>';chat.appendChild(m);chat.scrollTop=chat.scrollHeight;return m.firstChild}
+fetch('/api/models').then(r=>r.json()).then(d=>{
+  const names=d.models.length?d.models:[d.default];if(!names.includes(d.default)&&d.models.length)names.unshift(d.default);
+  modelSel.innerHTML=names.map(n=>`<option ${n==d.default?'selected':''}>${n}</option>`).join('');
+  if(!d.ok){const w=document.getElementById('warn');w.style.display='block';w.textContent='Ollama is not running. Start it with: ollama serve  (then pull a model: ollama pull '+d.default+')'}});
+document.querySelectorAll('.ex').forEach(e=>e.onclick=()=>{q.value=e.textContent;send()});
+document.getElementById('f').onsubmit=e=>{e.preventDefault();send()};
+async function send(){
+  const text=q.value.trim();if(!text||busy)return;busy=true;q.value='';add('user',esc(text));
+  const bub=add('bot','');const status=document.createElement('div');status.className='status';bub.parentNode.appendChild(status);
+  bub.parentNode.style.flexDirection='column';bub.style.alignSelf='flex-start';
+  const body=document.createElement('div');bub.appendChild(body);let answer='';
+  const res=await fetch('/api/chat',{method:'POST',body:JSON.stringify({message:text,history,search:searchSel.value,model:modelSel.value})});
+  const rd=res.body.getReader(),dec=new TextDecoder();let buf='';
+  while(true){const {done,value}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});
+    let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line)continue;const e=JSON.parse(line);
+      if(e.type=='status')status.textContent=e.text;
+      else if(e.type=='query')status.textContent='Searched the web for: "'+e.text+'"';
+      else if(e.type=='action'){const c=document.createElement('div');c.className='card';c.innerHTML='<b>Action:</b> opened '+esc(e.label)+(e.ok?' in Chrome':' (failed)');bub.insertBefore(c,body)}
+      else if(e.type=='sources'){const c=document.createElement('div');c.className='card';c.innerHTML='<b>Sources read</b><div class="chips">'+e.items.map(s=>`<a class="chip" target="_blank" href="${esc(s.url)}" title="${esc(s.title)}">[${s.n}] ${esc(s.title)}</a>`).join('')+'</div>';bub.insertBefore(c,body)}
+      else if(e.type=='token'){answer+=e.text;body.textContent=answer;status.textContent=''}
+      else if(e.type=='error'){body.textContent=e.text;status.textContent=''}
+      chat.scrollTop=chat.scrollHeight}}
+  status.remove();history.push({role:'user',content:text},{role:'assistant',content:answer});busy=false}
+// voice: record in the browser, transcribe offline on the server with faster-whisper
+const mic=document.getElementById('mic');let rec=null,chunks=[];
+mic.onclick=async()=>{
+  if(rec){rec.stop();return}
+  try{const st=await navigator.mediaDevices.getUserMedia({audio:true});rec=new MediaRecorder(st);chunks=[];
+    rec.ondataavailable=e=>chunks.push(e.data);
+    rec.onstop=async()=>{st.getTracks().forEach(t=>t.stop());mic.classList.remove('rec');rec=null;q.placeholder='Transcribing (offline)...';
+      const fd=new FormData();fd.append('audio',new Blob(chunks,{type:'audio/webm'}));
+      try{const r=await (await fetch('/api/stt',{method:'POST',body:fd})).json();q.placeholder='Type a message, or say it with the mic...';if(r.text){q.value=r.text;send()}}catch(e){q.placeholder='Speech to text failed, see terminal'}};
+    rec.start();mic.classList.add('rec')}catch(e){alert('Microphone not available: '+e.message)}};
+</script></body></html>
