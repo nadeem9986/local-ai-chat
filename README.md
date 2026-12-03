@@ -5,7 +5,7 @@ A free, local AI assistant for Ubuntu. Two ways to use it:
 1. **Voice assistant (floating window).** Press **F5**, speak, and it opens Chrome and controls the page: "open youtube", "search for lofi music", "scroll down", "click subscribe", "click the second video", "go back".
 2. **Chat web page** (green Material UI). Type or use the mic. Questions that need current facts search the web, read the top pages, and answer with numbered sources.
 
-Everything is free and runs on your machine: Ollama (LLM), faster-whisper (speech to text, offline), ddgs (web search, no key).
+By default everything is free and runs on your machine: Ollama (LLM), faster-whisper (speech to text, offline), ddgs (web search, no key). On a slow laptop this is the slow part. With an OpenAI API key in a local `.env` file, answers and speech-to-text run on OpenAI's servers instead and feel instant (see **Fast mode** below).
 
 ## How it works
 
@@ -15,7 +15,7 @@ text -> command? (scroll / click / open / search / tabs)  -> Chrome via DevTools
      -> otherwise a question -> (web search + read pages if needed) -> Ollama model -> answer in the window
 ```
 
-Chrome is controlled through the Chrome DevTools Protocol, not by faking mouse clicks on the screen. That is why scroll and click work the same on Wayland and X11. The assistant starts its own Chrome window with a separate profile folder (`~/local-ai-chat-browser`), so you log in to sites once inside that window.
+(With an OpenAI key in `.env`, OpenAI replaces faster-whisper and the Ollama model in that diagram.), not by faking mouse clicks on the screen. That is why scroll and click work the same on Wayland and X11. The assistant starts its own Chrome window with a separate profile folder (`~/local-ai-chat-browser`), so you log in to sites once inside that window.
 
 ## Install (Ubuntu)
 
@@ -47,6 +47,18 @@ Google Chrome must be installed (Chromium also works).
 ```bash
 chmod +x run.sh && ./run.sh
 ```
+
+### Fast mode with your OpenAI key (recommended)
+
+The local model is what makes answers slow on a small laptop. With an OpenAI API key, answers and speech-to-text run on OpenAI's servers instead, so they come back in a second or two. The key stays on your machine, in a git-ignored `.env` file:
+
+```bash
+cp .env.example .env
+nano .env     # paste your key after OPENAI_API_KEY= then save (Ctrl+O, Enter, Ctrl+X)
+./run.sh      # says "Fast mode: using the OpenAI key from .env"
+```
+
+Get a key at https://platform.openai.com/api-keys. Costs with the default `gpt-4o-mini` are tiny (a question is a fraction of a cent). Ollama is not needed in this mode. Delete `.env` to go back to fully local mode.
 
 ### First run takes a while
 
@@ -87,7 +99,9 @@ Press F5 once: it keeps listening (the mic button turns red). Say a command, wai
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CHAT_MODEL` | `qwen2.5:3b` | Ollama model. `llama3.2:3b` or `qwen2.5:7b` (slower, mostly CPU) also work |
+| `CHAT_MODEL` | `qwen2.5:3b` (local) / `gpt-4o-mini` (fast mode) | model used for answers |
+| `OPENAI_API_KEY` | _(empty)_ | put it in `.env`, not here. Enables fast mode |
+| `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model in fast mode. `gpt-4o` is smarter, costs more |
 | `WHISPER_MODEL` | `base.en` | `tiny.en` is faster, `small.en` is more accurate |
 | `LAC_PROFILE` | `~/local-ai-chat-browser` | Chrome profile folder |
 
