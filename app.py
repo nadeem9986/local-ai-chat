@@ -17,6 +17,8 @@ from urllib.parse import quote_plus
 import requests
 from flask import Flask, Response, jsonify, request, send_from_directory
 
+from commands import parse_command, run_command
+
 def load_env(path=".env"):
     """Read KEY=value lines from a local .env file (git-ignored, never committed)."""
     try:
@@ -43,53 +45,45 @@ PAGE_CHARS = 1800
 
 app = Flask(__name__, static_folder="static")
 
-# ---------------------------------------------------------------- open sites
-SITES = {
-    "youtube": "https://www.youtube.com", "google": "https://www.google.com",
-    "gmail": "https://mail.google.com", "github": "https://github.com",
-    "linkedin": "https://www.linkedin.com", "whatsapp": "https://web.whatsapp.com",
-    "chatgpt": "https://chatgpt.com", "twitter": "https://x.com", "x": "https://x.com",
-    "facebook": "https://www.facebook.com", "instagram": "https://www.instagram.com",
-    "reddit": "https://www.reddit.com", "netflix": "https://www.netflix.com",
-    "amazon": "https://www.amazon.in", "flipkart": "https://www.flipkart.com",
-    "maps": "https://maps.google.com", "google maps": "https://maps.google.com",
-    "drive": "https://drive.google.com", "google drive": "https://drive.google.com",
-    "stackoverflow": "https://stackoverflow.com", "stack overflow": "https://stackoverflow.com",
-    "wikipedia": "https://www.wikipedia.org", "spotify": "https://open.spotify.com",
-    "naukri": "https://www.naukri.com", "calendar": "https://calendar.google.com",
-}
-OPEN_RE = re.compile(r"^\s*(?:please\s+)?(?:open|launch|go to|goto|take me to|start)\s+(?:the\s+)?(.+?)\s*[.!?]*\s*$", re.I)
-SEARCH_ON_RE = re.compile(r"^\s*(?:please\s+)?(?:search|find|look up|play)\s+(.+?)\s+(?:on|in)\s+(youtube|google|amazon|github|wikipedia|flipkart|maps)\s*[.!?]*\s*$", re.I)
-SEARCH_URLS = {
-    "youtube": "https://www.youtube.com/results?search_query=", "google": "https://www.google.com/search?q=",
-    "amazon": "https://www.amazon.in/s?k=", "github": "https://github.com/search?q=",
-    "wikipedia": "https://en.wikipedia.org/w/index.php?search=", "flipkart": "https://www.flipkart.com/search?q=",
-    "maps": "https://www.google.com/maps/search/",
-}
+SYSTEM_BASE = ("You are a helpful, concise assistant running on the user's computer. You CAN open websites and control the browser: "
+               "this app opens sites and searches for the user when they ask (e.g. 'open youtube', 'play lofi on youtube', 'scroll down', 'click the first result', 'go back'). "
+               "Never say you cannot open websites or control the browser. If the user asks you to open or do something in the browser, "
+               "tell them to say it directly, for example: 'open youtube' or 'search cats on google'.")
+
+# ---------------------------------------------------------------- open sites (commands.py)
+_pool = ThreadPoolExecutor(max_workers=1)  # Playwright must stay on one thread, Flask uses many
+_browser = None
 
 
-def parse_command(text):
-    """Return (label, url) if the message is an open-site command, else None."""
-    m = SEARCH_ON_RE.match(text)
-    if m:
-        q, site = m.group(1), m.group(2).lower()
-        return f"{site.title()} search: {q}", SEARCH_URLS[site] + quote_plus(q)
-    m = OPEN_RE.match(text)
-    if not m:
-        return None
-    target = m.group(1).strip().lower()
-    target = re.sub(r"\s+(please|now|for me)$", "", target)
-    target = re.sub(r"\s+(website|site|app|page)$", "", target)
-    if len(target.split()) > 4:
-        return None  # looks like a normal sentence, not a site name
-    if target in SITES:
-        return target.title(), SITES[target]
-    if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?", target):
-        return target, "https://" + target
-    compact = target.replace(" ", "")
-    if compact in SITES:
-        return compact.title(), SITES[compact]
-    return f"Google search: {target}", SEARCH_URLS["google"] + quote_plus(target)
+def _on_browser_thread(fn):
+    global _browser
+    def job():
+        global _browser
+        if _browser is None:
+            from browser_control import Browser
+            _browser = Browser()
+        return fn(_browser)
+    return _pool.submit(job).result(timeout=90)
+
+
+def open_site(url):
+    """Open in the Chrome window we control (so scroll/click/back work afterwards); plain Chrome if that fails."""
+    try:
+        _on_browser_thread(lambda br: br.goto(url))
+        return True
+    except Exception:
+        return open_in_browser(url)
+
+
+def browser_control_command(text):
+    """scroll / click / go back etc. on the page we opened. Returns (reply, handled)."""
+    try:
+        return _on_browser_thread(lambda br: run_command(text, br, None, chat=True))
+    except Exception as e:
+        reply, handled = None, False
+        if re.match(r"^\W*(?:(?:please|can you|could you)\s+)?(scroll|click|tap|go back|go forward|refresh|reload)\b", text.strip().lower()):
+            return f"I couldn't control the browser window ({e.__class__.__name__}). Say 'open youtube' first, or run ./run.sh once so Chrome can start.", True
+        return reply, handled
 
 
 def open_in_browser(url):
@@ -268,10 +262,15 @@ def chat():
     def run():
         if not text:
             return
+        reply, done = browser_control_command(text)
+        if done:
+            yield ev(type="token", text=reply)
+            yield ev(type="done")
+            return
         cmd = parse_command(text)
         if cmd:
             label, url = cmd
-            ok = open_in_browser(url)
+            ok = open_site(url)
             yield ev(type="action", label=label, url=url, ok=ok)
             yield ev(type="token", text=(f"Opening {label} in Chrome." if ok else f"Couldn't start a browser. Open it yourself: {url}"))
             yield ev(type="done")
@@ -290,9 +289,9 @@ def chat():
         if sources:
             ctx = "\n\n".join(f"[{i+1}] {s['title']} ({s['url']})\n{s['text']}" for i, s in enumerate(sources))
             system = ("You are a helpful assistant. Answer the user's question using the web results below. "
-                      "Cite the results you use with their number like [1]. If the results do not contain the answer, say so. Be concise.\n\nWEB RESULTS:\n" + ctx)
+                      "Cite the results you use with their number like [1]. If the results do not contain the answer, say so. Be concise. You can open websites and control the browser for the user; never claim you cannot.\n\nWEB RESULTS:\n" + ctx)
         else:
-            system = "You are a helpful, concise assistant running locally on the user's computer."
+            system = SYSTEM_BASE
         msgs = [{"role": "system", "content": system}] + [{"role": m["role"], "content": m["content"]} for m in history[-8:]] + [{"role": "user", "content": text}]
         yield ev(type="status", text=f"Thinking ({model})...")
         try:
