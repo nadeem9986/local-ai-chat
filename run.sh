@@ -40,6 +40,9 @@ if [ "$1" != "web" ] && ! "$PY" -c 'import sounddevice' >/dev/null 2>&1; then
 fi
 
 export PYTHONFAULTHANDLER=1
+if grep -q '^OPENAI_API_KEY=.\+' .env 2>/dev/null; then
+  echo "Fast mode: using the OpenAI key from .env"
+fi
 case "$1" in
   web) exec $PY app.py ;;
   terminal) exec $PY assistant.py --terminal ;;
