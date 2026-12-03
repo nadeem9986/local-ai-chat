@@ -94,7 +94,7 @@ def ask_model(text, model):
         system = "Answer using the web results. Cite like [1]. Be very concise (2-3 sentences).\n\n" + ctx
     else:
         system = "You are a concise voice assistant. Answer in 1-3 sentences."
-    r = core.ollama_chat([{"role": "system", "content": system}, {"role": "user", "content": text}], model, stream=False, num_predict=250)
+    r = core.llm_chat([{"role": "system", "content": system}, {"role": "user", "content": text}], model, stream=False, num_predict=250)
     return r.strip() + ("\nSources: " + ", ".join(s["url"] for s in sources[:3]) if sources else "")
 
 
@@ -136,10 +136,26 @@ def record_utterance(is_active, level_cb=None):
 
 def transcribe(audio):
     import numpy as np
+    samples = np.asarray(audio, dtype="float32")
+    if core.PROVIDER == "openai":
+        import tempfile
+        import wave
+        pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2")
+        tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+        tmp.close()
+        with wave.open(tmp.name, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes(pcm.tobytes())
+        try:
+            return core.openai_transcribe_file(tmp.name, "audio.wav")
+        finally:
+            os.unlink(tmp.name)
     from faster_whisper import WhisperModel
     if not hasattr(transcribe, "m"):
         transcribe.m = WhisperModel(core.WHISPER_MODEL, device="cpu", compute_type="int8")
-    segs, _ = transcribe.m.transcribe(np.asarray(audio, dtype="float32"), beam_size=1, language="en", vad_filter=True)
+    segs, _ = transcribe.m.transcribe(samples, beam_size=1, language="en", vad_filter=True)
     return " ".join(s.text.strip() for s in segs).strip()
 
 
