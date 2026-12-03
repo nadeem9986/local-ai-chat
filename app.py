@@ -1,6 +1,8 @@
-"""Local AI Chat: local LLM (Ollama) + free web search + offline speech-to-text + open-site commands.
+"""Local AI Chat: LLM + free web search + speech-to-text + open-site commands.
 
-Everything runs on your machine. Only web search and page reading touch the internet.
+By default everything runs on your machine (Ollama + faster-whisper); only web search
+and page reading touch the internet. Put OPENAI_API_KEY in a local .env file and
+answers + speech-to-text run on OpenAI instead, much faster on a slow laptop.
 """
 import json
 import os
@@ -15,8 +17,26 @@ from urllib.parse import quote_plus
 import requests
 from flask import Flask, Response, jsonify, request, send_from_directory
 
+def load_env(path=".env"):
+    """Read KEY=value lines from a local .env file (git-ignored, never committed)."""
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    except OSError:
+        pass
+
+
+load_env()
+
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
-DEFAULT_MODEL = os.environ.get("CHAT_MODEL", "qwen2.5:3b")
+OPENAI_KEY = os.environ.get("OPENAI_API_KEY", "")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+PROVIDER = "openai" if OPENAI_KEY else "ollama"
+DEFAULT_MODEL = os.environ.get("CHAT_MODEL") or (OPENAI_MODEL if PROVIDER == "openai" else "qwen2.5:3b")
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "base.en")
 MAX_PAGES = 3
 PAGE_CHARS = 1800
@@ -99,9 +119,52 @@ def ollama_chat(messages, model, stream=True, num_predict=None, temperature=0.4)
     return r
 
 
+def openai_chat(messages, model, stream=True, num_predict=None, temperature=0.4):
+    body = {"model": model or OPENAI_MODEL, "messages": messages, "stream": stream, "temperature": temperature}
+    if num_predict:
+        body["max_tokens"] = num_predict
+    r = requests.post("https://api.openai.com/v1/chat/completions",
+                      headers={"Authorization": "Bearer " + OPENAI_KEY}, json=body, stream=stream, timeout=120)
+    r.raise_for_status()
+    if not stream:
+        return r.json()["choices"][0]["message"]["content"]
+    return r
+
+
+def llm_chat(messages, model, stream=True, num_predict=None, temperature=0.4):
+    if PROVIDER == "openai":
+        return openai_chat(messages, model, stream, num_predict, temperature)
+    return ollama_chat(messages, model, stream, num_predict, temperature)
+
+
+def stream_tokens(r):
+    """Yield text tokens from a streaming response: Ollama NDJSON or OpenAI SSE."""
+    for line in r.iter_lines():
+        if not line:
+            continue
+        if line.startswith(b"data:"):
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                break
+            tok = json.loads(data).get("choices", [{}])[0].get("delta", {}).get("content", "")
+        else:
+            tok = json.loads(line).get("message", {}).get("content", "")
+        if tok:
+            yield tok
+
+
+def openai_transcribe_file(path, filename="audio.wav"):
+    with open(path, "rb") as fh:
+        r = requests.post("https://api.openai.com/v1/audio/transcriptions",
+                          headers={"Authorization": "Bearer " + OPENAI_KEY},
+                          data={"model": "whisper-1"}, files={"file": (filename, fh)}, timeout=120)
+    r.raise_for_status()
+    return (r.json().get("text") or "").strip()
+
+
 def llm_once(messages, model, num_predict=40):
     try:
-        return ollama_chat(messages, model, stream=False, num_predict=num_predict, temperature=0).strip()
+        return llm_chat(messages, model, stream=False, num_predict=num_predict, temperature=0).strip()
     except Exception:
         return ""
 
@@ -184,6 +247,9 @@ def index():
 
 @app.get("/api/models")
 def models():
+    if PROVIDER == "openai":
+        opts = [OPENAI_MODEL] + [m for m in ("gpt-4o-mini", "gpt-4o") if m != OPENAI_MODEL]
+        return jsonify(ok=True, models=opts, default=OPENAI_MODEL)
     try:
         names = [m["name"] for m in requests.get(f"{OLLAMA}/api/tags", timeout=3).json().get("models", [])]
         return jsonify(ok=True, models=names, default=DEFAULT_MODEL)
@@ -230,16 +296,13 @@ def chat():
         msgs = [{"role": "system", "content": system}] + [{"role": m["role"], "content": m["content"]} for m in history[-8:]] + [{"role": "user", "content": text}]
         yield ev(type="status", text=f"Thinking ({model})...")
         try:
-            r = ollama_chat(msgs, model)
-            for line in r.iter_lines():
-                if not line:
-                    continue
-                j = json.loads(line)
-                tok = j.get("message", {}).get("content", "")
-                if tok:
-                    yield ev(type="token", text=tok)
+            for tok in stream_tokens(llm_chat(msgs, model)):
+                yield ev(type="token", text=tok)
         except Exception as e:
-            yield ev(type="error", text=f"Could not reach Ollama or the model '{model}'. Is `ollama serve` running and the model pulled? ({e.__class__.__name__})")
+            if PROVIDER == "openai":
+                yield ev(type="error", text=f"OpenAI request failed ({e.__class__.__name__}). Check OPENAI_API_KEY in .env and your credit balance.")
+            else:
+                yield ev(type="error", text=f"Could not reach Ollama or the model '{model}'. Is `ollama serve` running and the model pulled? ({e.__class__.__name__})")
         yield ev(type="done")
 
     return Response(run(), mimetype="application/x-ndjson")
@@ -254,17 +317,23 @@ def stt():
     f = request.files.get("audio")
     if not f:
         return jsonify(error="no audio"), 400
-    if _whisper is None:
-        from faster_whisper import WhisperModel
-        _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
-    with tempfile.NamedTemporaryFile(suffix=".webm") as tmp:
-        f.save(tmp.name)
+    suffix = os.path.splitext(f.filename or "")[1] or ".webm"
+    tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+    tmp.close()
+    f.save(tmp.name)
+    try:
+        if PROVIDER == "openai":
+            return jsonify(text=openai_transcribe_file(tmp.name, "audio" + suffix))
+        if _whisper is None:
+            from faster_whisper import WhisperModel
+            _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
         segs, _ = _whisper.transcribe(tmp.name, beam_size=1, vad_filter=True)
-        text = " ".join(s.text.strip() for s in segs).strip()
-    return jsonify(text=text)
+        return jsonify(text=" ".join(s.text.strip() for s in segs).strip())
+    finally:
+        os.unlink(tmp.name)
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5000"))
-    print(f"Local AI Chat: http://127.0.0.1:{port}  (model {DEFAULT_MODEL})")
+    print(f"Local AI Chat: http://127.0.0.1:{port}  ({PROVIDER}, model {DEFAULT_MODEL})")
     app.run(host="127.0.0.1", port=port, threaded=True)
