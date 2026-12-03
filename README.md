@@ -42,7 +42,19 @@ Google Chrome must be installed (Chromium also works).
 ./run.sh web        # chat web page on http://127.0.0.1:5000
 ```
 
-The first voice command downloads the speech model (about 150 MB, once).
+If you get `Permission denied`, the script is not marked runnable yet. Fix it once, then run:
+
+```bash
+chmod +x run.sh && ./run.sh
+```
+
+### First run takes a while
+
+The first run downloads the speech model (about 150 MB, once). You may see "Warning: You are sending unauthenticated requests to the HF Hub". That warning is harmless. Just wait until it finishes. Later runs start fast.
+
+### Coffee break
+
+While the model downloads: make a coffee, stretch, look out of the window, or watch one lofi video. By the time the cup is half empty, the assistant is ready. Then press **F5** and say "open youtube".
 
 ### F5 from anywhere
 
