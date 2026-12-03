@@ -14,77 +14,15 @@ import threading
 import time
 
 import app as core
-from browser_control import ORD, Browser
+from browser_control import Browser
+from commands import clean, run_command
 
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "local-ai-chat.sock")
 RATE = 16000
 STOP_WORDS = {"stop listening", "stop", "exit", "quit", "goodbye", "sleep"}
 
 
-# ------------------------------------------------------------ voice commands
-def clean(text):
-    t = re.sub(r"[^\w\s.'-]", " ", text.lower()).strip()
-    t = re.sub(r"\s+", " ", t)
-    t = re.sub(r"^(hey |ok |okay |please |can you |could you |computer )+", "", t)
-    return re.sub(r"( please| now| for me)$", "", t).strip(" .")
-
-
-def run_command(text, br, model):
-    """Returns (reply, handled_by_browser)."""
-    t = clean(text)
-    if not t:
-        return "", True
-    m = re.match(r"^scroll (down|up)(?: (a little|a bit|slightly|a lot|more|fully))?$", t) or re.match(r"^(?:page )(down|up)$", t)
-    if m:
-        amt = {"a little": 0.3, "a bit": 0.3, "slightly": 0.3, "a lot": 1.6, "more": 1.2, "fully": 1.6}.get(m.group(2) if m.lastindex and m.lastindex > 1 else None, 0.8)
-        br.scroll(m.group(1), amt)
-        return f"Scrolled {m.group(1)}.", True
-    if re.match(r"^(scroll to (the )?top|go to (the )?top|top of (the )?page)$", t):
-        br.scroll("top"); return "Scrolled to top.", True
-    if re.match(r"^(scroll to (the )?(bottom|end)|go to (the )?(bottom|end)|bottom of (the )?page)$", t):
-        br.scroll("bottom"); return "Scrolled to bottom.", True
-    m = re.match(r"^(?:click|press|tap|select|hit|choose)(?: on)?(?: the)? (?:(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|one|two|three|four|five|\d) (?:result|video|link|one|item)|(.+?))(?: button| link| tab)?$", t)
-    if m:
-        if m.group(1):
-            got = br.click_nth(ORD[m.group(1)])
-            return (f"Clicked result {ORD[m.group(1)]}: {got}" if got else f"Couldn't find result {m.group(1)} on screen."), True
-        target = re.sub(r"^(the )", "", m.group(2))
-        if target in ("enter", "return"):
-            br.key("Enter"); return "Pressed Enter.", True
-        got = br.click_named(target)
-        return (f"Clicked \"{got}\"." if got else f"Couldn't find a button or link called \"{target}\" on screen."), True
-    m = re.match(r"^(?:type|write|enter) (.+)$", text.strip().lower().rstrip(".")) if re.match(r"^(type|write) ", t) else None
-    if m:
-        br.type_text(m.group(1)); return f"Typed: {m.group(1)}", True
-    m = re.match(r"^search (?:for )?(.+?)(?: on (?:the )?(?:page|site|website))?$", t)
-    if m and not re.search(r" on (youtube|google|amazon|github|wikipedia|flipkart|maps)$", t):
-        where = br.search_box(m.group(1)); return f"Searched {where} for: {m.group(1)}", True
-    if t in ("go back", "back"):
-        br.back(); return "Went back.", True
-    if t in ("go forward", "forward"):
-        br.forward(); return "Went forward.", True
-    if t in ("refresh", "reload", "refresh the page", "reload the page", "refresh page"):
-        br.reload(); return "Reloaded.", True
-    if t in ("new tab", "open new tab", "open a new tab"):
-        br.new_tab(); return "Opened a new tab.", True
-    if t in ("close tab", "close this tab", "close the tab"):
-        br.close_tab(); return "Closed the tab.", True
-    if t in ("next tab", "switch tab", "switch tab next"):
-        br.next_tab(); return "Switched tab.", True
-    if t in ("press enter", "enter", "submit"):
-        br.key("Enter"); return "Pressed Enter.", True
-    if t in ("zoom in", "bigger"):
-        br.zoom(0.2); return "Zoomed in.", True
-    if t in ("zoom out", "smaller"):
-        br.zoom(-0.2); return "Zoomed out.", True
-    cmd = core.parse_command(t)
-    if cmd:
-        label, url = cmd
-        br.goto(url)
-        return f"Opened {label}.", True
-    return None, False
-
-
+# ------------------------------------------------------------ voice commands (shared with the chat page: commands.py)
 def ask_model(text, model):
     sources = []
     if core.needs_search(text, model):
@@ -93,7 +31,7 @@ def ask_model(text, model):
         ctx = "\n\n".join(f"[{i+1}] {s['title']} ({s['url']})\n{s['text']}" for i, s in enumerate(sources))
         system = "Answer using the web results. Cite like [1]. Be very concise (2-3 sentences).\n\n" + ctx
     else:
-        system = "You are a concise voice assistant. Answer in 1-3 sentences."
+        system = "You are a concise voice assistant. Answer in 1-3 sentences. You can open websites and control the browser for the user; never say you cannot."
     r = core.llm_chat([{"role": "system", "content": system}, {"role": "user", "content": text}], model, stream=False, num_predict=250)
     return r.strip() + ("\nSources: " + ", ".join(s["url"] for s in sources[:3]) if sources else "")
 
